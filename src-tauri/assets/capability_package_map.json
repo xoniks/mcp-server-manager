@@ -1,0 +1,350 @@
+{
+  "version": "2026-02-20",
+  "source": "npm replicate query for @modelcontextprotocol/server-*",
+  "packages": [
+    {
+      "name": "@modelcontextprotocol/server-aws-kb-retrieval",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["amazonaws.com"] },
+        "processExec": false,
+        "secrets": ["AWS_ACCESS_KEY_ID", "AWS_REGION", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"],
+        "dataSinks": ["amazonaws.com"]
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-basic-preact",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-basic-react",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-basic-solid",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-basic-svelte",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-basic-vanillajs",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-basic-vue",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-brave-search",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["api.search.brave.com"] },
+        "processExec": false,
+        "secrets": ["BRAVE_API_KEY"],
+        "dataSinks": ["api.search.brave.com"]
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-budget-allocator",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-cohort-heatmap",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-customer-segmentation",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-everart",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["api.everart.ai"] },
+        "processExec": false,
+        "secrets": ["EVERART_API_KEY"],
+        "dataSinks": ["api.everart.ai"]
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-everything",
+      "capabilities": {
+        "filesystem": { "scope": "full", "paths": ["/", "~"] },
+        "network": { "enabled": true, "domains": [] },
+        "processExec": true,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-filesystem",
+      "capabilities": {
+        "filesystem": { "scope": "project", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-gdrive",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["www.googleapis.com"] },
+        "processExec": false,
+        "secrets": [
+          "GOOGLE_OAUTH_CLIENT_ID",
+          "GOOGLE_OAUTH_CLIENT_SECRET",
+          "GOOGLE_OAUTH_REFRESH_TOKEN"
+        ],
+        "dataSinks": ["www.googleapis.com"]
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-github",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["api.github.com"] },
+        "processExec": false,
+        "secrets": ["GITHUB_PERSONAL_ACCESS_TOKEN", "GITHUB_TOKEN"],
+        "dataSinks": ["api.github.com"]
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-gitlab",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["gitlab.com"] },
+        "processExec": false,
+        "secrets": ["GITLAB_PERSONAL_ACCESS_TOKEN", "GITLAB_TOKEN"],
+        "dataSinks": ["gitlab.com"]
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-google-maps",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["maps.googleapis.com"] },
+        "processExec": false,
+        "secrets": ["GOOGLE_MAPS_API_KEY"],
+        "dataSinks": ["maps.googleapis.com"]
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-map",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["api.mapbox.com"] },
+        "processExec": false,
+        "secrets": ["MAPBOX_ACCESS_TOKEN"],
+        "dataSinks": ["api.mapbox.com"]
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-memory",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-pdf",
+      "capabilities": {
+        "filesystem": { "scope": "project", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-postgres",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["localhost"] },
+        "processExec": false,
+        "secrets": ["POSTGRES_CONNECTION_STRING", "POSTGRES_PASSWORD", "POSTGRES_URL"],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-puppeteer",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": [] },
+        "processExec": true,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-redis",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["localhost"] },
+        "processExec": false,
+        "secrets": ["REDIS_PASSWORD", "REDIS_URL"],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-scenario-modeler",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-sequential-thinking",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-shadertoy",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["www.shadertoy.com"] },
+        "processExec": false,
+        "secrets": ["SHADERTOY_API_KEY"],
+        "dataSinks": ["www.shadertoy.com"]
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-sheet-music",
+      "capabilities": {
+        "filesystem": { "scope": "project", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-slack",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["slack.com"] },
+        "processExec": false,
+        "secrets": ["SLACK_BOT_TOKEN", "SLACK_TEAM_ID", "SLACK_USER_TOKEN"],
+        "dataSinks": ["slack.com"]
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-system-monitor",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": true,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-threejs",
+      "capabilities": {
+        "filesystem": { "scope": "project", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-transcript",
+      "capabilities": {
+        "filesystem": { "scope": "project", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-video-resource",
+      "capabilities": {
+        "filesystem": { "scope": "project", "paths": [] },
+        "network": { "enabled": false, "domains": [] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": []
+      }
+    },
+    {
+      "name": "@modelcontextprotocol/server-wiki-explorer",
+      "capabilities": {
+        "filesystem": { "scope": "none", "paths": [] },
+        "network": { "enabled": true, "domains": ["en.wikipedia.org", "wikipedia.org"] },
+        "processExec": false,
+        "secrets": [],
+        "dataSinks": ["en.wikipedia.org", "wikipedia.org"]
+      }
+    }
+  ]
+}

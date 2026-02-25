@@ -1,486 +1,981 @@
 use crate::{
-  backend_error::{BackendError, BackendResult, ErrorCode},
-  mcp_config_reader::{self, Client, Server},
+    backend_error::{BackendError, BackendResult, ErrorCode},
+    managed_installer,
+    manifest_store::{
+        self, AnalysisConfidence, CapabilityProfile, Manifest, ManifestClient, ManifestServer,
+        ManifestServerStatus, RiskLevel, RiskScore,
+    },
+    mcp_config_reader::Client,
+    output_engine, policy_engine, risk_scorer, sandbox_shim, static_analyzer,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde::Serialize;
 use std::{
-  collections::HashMap,
-  env, fs,
-  path::{Path, PathBuf},
+    collections::{hash_map::DefaultHasher, HashMap},
+    hash::{Hash, Hasher},
+    sync::{Mutex, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ManagerState {
-  #[serde(default)]
-  disabled_servers: Vec<Server>,
+const APPROVAL_TOKEN_TTL_SECONDS: u64 = 10 * 60;
+
+#[derive(Debug, Clone)]
+struct PendingApprovalEntry {
+    client: Client,
+    name: String,
+    command: String,
+    args: Vec<String>,
+    expires_at_unix: u64,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct RawServer {
-  command: Option<String>,
-  #[serde(default)]
-  args: Vec<String>,
-  #[serde(default)]
-  env: HashMap<String, String>,
-  #[serde(default)]
-  cwd: Option<String>,
+static PENDING_APPROVALS: OnceLock<Mutex<HashMap<String, PendingApprovalEntry>>> = OnceLock::new();
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingServerAssessment {
+    pub name: String,
+    pub client: Client,
+    pub command: String,
+    pub args: Vec<String>,
+    pub approval_token: String,
+    pub approval_expires_at_unix: u64,
+    pub capabilities: CapabilityProfile,
+    pub risk_score: RiskScore,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerEnvironmentDetails {
+    pub name: String,
+    pub client: Client,
+    pub managed: bool,
+    pub policy_violations: Vec<policy_engine::PolicyViolation>,
+    pub sandbox_enabled: bool,
+    pub sandbox_restrict_working_dir: Option<String>,
+    pub sandbox_block_network: bool,
+    pub sandbox_coverage: sandbox_shim::SandboxCoverage,
+    pub shim_path: Option<String>,
+    pub shim_exists: bool,
+    pub shim_missing_warning: Option<String>,
+    pub configured_env_keys: Vec<String>,
+    pub configured_secret_keys: Vec<String>,
+    pub allowed_env_keys: Vec<String>,
+    pub runtime_env_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManagedConversionResult {
+    pub name: String,
+    pub client: Client,
+    pub managed: bool,
+    pub install_path: String,
+    pub risk_level: String,
+    pub analysis_confidence: String,
+    pub synced_clients: Vec<String>,
 }
 
 pub fn disable_server(client: Client, name: String) -> BackendResult<String> {
-  let config_path = mcp_config_reader::find_existing_config_path(client)
-    .ok_or_else(|| missing_config_error(client))?;
+    let mut manifest = manifest_store::load_manifest()?;
+    let server = manifest
+        .servers
+        .iter_mut()
+        .find(|entry| {
+            manifest_store::manifest_server_matches(entry, client, &name)
+                && entry.status == ManifestServerStatus::Enabled
+        })
+        .ok_or_else(|| not_found_in_status(client, &name, "enabled"))?;
 
-  let mut config = read_config_json(&config_path, client)?;
-  let servers = server_map_mut(&mut config, false, client, &config_path)?;
+    server.status = ManifestServerStatus::Disabled;
+    manifest_store::write_manifest(&manifest)?;
+    output_engine::sync_client_configs_from_manifest(&manifest)?;
 
-  let removed_value = servers.remove(&name).ok_or_else(|| {
-    BackendError::new(
-      ErrorCode::NotFound,
-      format!("Server '{}' was not found in {}", name, config_path.display()),
-    )
-    .with_client(client.as_code().to_string())
-    .with_server_name(name.clone())
-    .with_path(config_path.to_string_lossy().to_string())
-  })?;
-
-  let raw_server: RawServer = serde_json::from_value(removed_value).map_err(|error| {
-    BackendError::new(
-      ErrorCode::MalformedJson,
-      format!(
-        "Failed to parse removed server '{}' from {}: {}",
+    Ok(format!(
+        "Disabled server '{}' for {}",
         name,
-        config_path.display(),
-        error
-      ),
-    )
-    .with_client(client.as_code().to_string())
-    .with_server_name(name.clone())
-    .with_path(config_path.to_string_lossy().to_string())
-  })?;
-
-  let server = Server {
-    name: name.clone(),
-    client,
-    command: raw_server.command,
-    args: raw_server.args,
-    env: raw_server.env,
-    cwd: raw_server.cwd,
-    config_path: config_path.to_string_lossy().to_string(),
-  };
-
-  let mut state = read_manager_state()?;
-  state
-    .disabled_servers
-    .retain(|entry| !(entry.client == client && entry.name == name));
-  state.disabled_servers.push(server);
-  write_config_json(&config_path, &config)?;
-  write_manager_state(&state)?;
-
-  Ok(format!(
-    "Disabled server '{}' for {}",
-    name,
-    client.as_label()
-  ))
+        client.as_label()
+    ))
 }
 
 pub fn enable_server(client: Client, name: String) -> BackendResult<String> {
-  let mut state = read_manager_state()?;
-  let disabled_index = state
-    .disabled_servers
-    .iter()
-    .position(|entry| entry.client == client && entry.name == name)
-    .ok_or_else(|| {
-      BackendError::new(
-        ErrorCode::NotFound,
-        format!(
-          "Server '{}' is not present in disabled state for {}",
-          name,
-          client.as_label()
-        ),
-      )
-      .with_client(client.as_code().to_string())
-      .with_server_name(name.clone())
-    })?;
+    let mut manifest = manifest_store::load_manifest()?;
+    let server = manifest
+        .servers
+        .iter_mut()
+        .find(|entry| {
+            manifest_store::manifest_server_matches(entry, client, &name)
+                && entry.status == ManifestServerStatus::Disabled
+        })
+        .ok_or_else(|| not_found_in_status(client, &name, "disabled"))?;
 
-  let server = state.disabled_servers.remove(disabled_index);
-  let config_path = resolve_enable_config_path(&server)?;
-  let mut config = read_config_json_or_default(&config_path, client)?;
-  let servers = server_map_mut(&mut config, true, client, &config_path)?;
+    if server.command.trim().is_empty() {
+        return Err(BackendError::new(
+            ErrorCode::EmptyCommand,
+            format!("Cannot enable server '{}': command is empty", server.name),
+        )
+        .with_client(client.as_code().to_string())
+        .with_server_name(server.name.clone()));
+    }
 
-  let raw_server = RawServer {
-    command: server.command.clone(),
-    args: server.args.clone(),
-    env: server.env.clone(),
-    cwd: server.cwd.clone(),
-  };
+    server.status = ManifestServerStatus::Enabled;
+    manifest_store::write_manifest(&manifest)?;
+    output_engine::sync_client_configs_from_manifest(&manifest)?;
 
-  if raw_server
-    .command
-    .as_deref()
-    .map(str::trim)
-    .is_none_or(|value| value.is_empty())
-  {
-    return Err(
-      BackendError::new(
-        ErrorCode::EmptyCommand,
-        format!("Cannot enable server '{}': command is empty", server.name),
-      )
-      .with_client(client.as_code().to_string())
-      .with_server_name(server.name),
-    );
-  }
-
-  let raw_server_value = serde_json::to_value(raw_server).map_err(|error| {
-    BackendError::new(
-      ErrorCode::State,
-      format!("Failed to serialize server '{}': {}", name, error),
-    )
-    .with_client(client.as_code().to_string())
-    .with_server_name(name.clone())
-  })?;
-
-  servers.insert(name.clone(), raw_server_value);
-
-  write_config_json(&config_path, &config)?;
-  write_manager_state(&state)?;
-
-  Ok(format!("Enabled server '{}' for {}", name, client.as_label()))
+    Ok(format!(
+        "Enabled server '{}' for {}",
+        name,
+        client.as_label()
+    ))
 }
 
 pub fn remove_server(client: Client, name: String, confirmed: bool) -> BackendResult<String> {
-  if !confirmed {
-    return Err(
-      BackendError::new(
-        ErrorCode::Validation,
-        "Remove operation requires confirmation. Re-run with confirmed=true to proceed.",
-      )
-      .with_client(client.as_code().to_string())
-      .with_server_name(name),
-    );
-  }
-
-  let mut removed_from_config = false;
-
-  if let Some(config_path) = mcp_config_reader::find_existing_config_path(client) {
-    let mut config = read_config_json(&config_path, client)?;
-    if let Some(servers) = server_map_mut_optional(&mut config, client, &config_path)? {
-      if servers.remove(&name).is_some() {
-        write_config_json(&config_path, &config)?;
-        removed_from_config = true;
-      }
+    if !confirmed {
+        return Err(BackendError::new(
+            ErrorCode::Validation,
+            "Remove operation requires confirmation. Re-run with confirmed=true to proceed.",
+        )
+        .with_client(client.as_code().to_string())
+        .with_server_name(name));
     }
-  }
 
-  let mut state = read_manager_state()?;
-  let before = state.disabled_servers.len();
-  state
-    .disabled_servers
-    .retain(|entry| !(entry.client == client && entry.name == name));
-  let removed_from_state = before.saturating_sub(state.disabled_servers.len());
+    let mut manifest = manifest_store::load_manifest()?;
+    let removed_ids = manifest
+        .servers
+        .iter()
+        .filter(|entry| manifest_store::manifest_server_matches(entry, client, &name))
+        .map(|entry| entry.id.clone())
+        .collect::<Vec<_>>();
+    let before = manifest.servers.len();
+    manifest
+        .servers
+        .retain(|entry| !manifest_store::manifest_server_matches(entry, client, &name));
 
-  if removed_from_state > 0 {
-    write_manager_state(&state)?;
-  }
+    if before == manifest.servers.len() {
+        return Err(BackendError::new(
+            ErrorCode::NotFound,
+            format!(
+                "Server '{}' was not found in manifest for {}",
+                name,
+                client.as_label()
+            ),
+        )
+        .with_client(client.as_code().to_string())
+        .with_server_name(name));
+    }
 
-  if !removed_from_config && removed_from_state == 0 {
-    return Err(
-      BackendError::new(
-        ErrorCode::NotFound,
-        format!(
-          "Server '{}' was not found in {} config or manager state",
-          name,
-          client.as_label()
-        ),
-      )
-      .with_client(client.as_code().to_string())
-      .with_server_name(name),
-    );
-  }
+    for server_id in &removed_ids {
+        sandbox_shim::remove_shim(server_id)?;
+    }
 
-  let config_status = if removed_from_config {
-    "deleted from config"
-  } else {
-    "not present in config"
-  };
+    manifest_store::write_manifest(&manifest)?;
+    output_engine::sync_client_configs_from_manifest(&manifest)?;
 
-  Ok(format!(
-    "Removed server '{}' for {} ({config_status}; removed {} state entr{})",
-    name,
-    client.as_label(),
-    removed_from_state,
-    if removed_from_state == 1 { "y" } else { "ies" }
-  ))
+    Ok(format!(
+        "Removed server '{}' for {}",
+        name,
+        client.as_label()
+    ))
 }
 
 pub fn add_server(
-  client: Client,
-  name: String,
-  command: String,
-  args: Vec<String>,
+    client: Client,
+    name: String,
+    command: String,
+    args: Vec<String>,
+    approved_at: Option<String>,
+    approved_by: Option<String>,
+    approval_token: Option<String>,
 ) -> BackendResult<String> {
-  if name.trim().is_empty() {
-    return Err(
-      BackendError::new(ErrorCode::Validation, "Server name must not be empty")
-        .with_client(client.as_code().to_string()),
-    );
-  }
+    validate_add_payload(client, &name, &command)?;
+    let approved_at = normalize_optional_text(approved_at);
+    let approved_by = normalize_optional_text(approved_by);
+    let approval_token = normalize_optional_text(approval_token);
+    validate_approval_payload(
+        client,
+        &name,
+        &command,
+        &args,
+        approved_at.as_deref(),
+        approved_by.as_deref(),
+        approval_token.as_deref(),
+    )?;
 
-  if command.trim().is_empty() {
-    return Err(
-      BackendError::new(ErrorCode::EmptyCommand, "Command must not be empty")
+    let mut manifest = manifest_store::load_manifest()?;
+    upsert_server(
+        &mut manifest,
+        client,
+        name.clone(),
+        command,
+        args,
+        approved_at,
+        approved_by,
+    )?;
+
+    manifest_store::write_manifest(&manifest)?;
+    output_engine::sync_client_configs_from_manifest(&manifest)?;
+
+    Ok(format!(
+        "Added server '{}' to {} config",
+        name,
+        client.as_label()
+    ))
+}
+
+pub fn preview_server_add(
+    client: Client,
+    name: String,
+    command: String,
+    args: Vec<String>,
+) -> BackendResult<PendingServerAssessment> {
+    validate_add_payload(client, &name, &command)?;
+
+    let mut preview = manifest_store::new_managed_server(client, name.clone(), command, args);
+    reanalyze_server(&mut preview);
+    let (approval_token, approval_expires_at_unix) =
+        issue_approval_token(client, &preview.name, &preview.command, &preview.args)?;
+
+    Ok(PendingServerAssessment {
+        name,
+        client,
+        command: preview.command,
+        args: preview.args,
+        approval_token,
+        approval_expires_at_unix,
+        capabilities: preview.capabilities,
+        risk_score: preview.risk_score,
+    })
+}
+
+pub fn rescan_server(client: Client, name: String) -> BackendResult<String> {
+    let mut manifest = manifest_store::load_manifest()?;
+    let server = manifest
+        .servers
+        .iter_mut()
+        .find(|entry| manifest_store::manifest_server_matches(entry, client, &name))
+        .ok_or_else(|| not_found_in_status(client, &name, "manifest"))?;
+
+    reanalyze_server(server);
+    manifest_store::write_manifest(&manifest)?;
+
+    Ok(format!(
+        "Rescanned server '{}' for {}",
+        name,
+        client.as_label()
+    ))
+}
+
+pub fn convert_server_to_managed(
+    client: Client,
+    name: String,
+) -> BackendResult<ManagedConversionResult> {
+    let mut manifest = manifest_store::load_manifest()?;
+    let target_index = manifest
+        .servers
+        .iter()
+        .position(|entry| manifest_store::manifest_server_matches(entry, client, &name))
+        .ok_or_else(|| not_found_in_status(client, &name, "manifest"))?;
+
+    {
+        let server = manifest
+            .servers
+            .get(target_index)
+            .ok_or_else(|| not_found_in_status(client, &name, "manifest"))?;
+
+        if server.managed {
+            return Err(BackendError::new(
+                ErrorCode::Validation,
+                format!("Server '{}' is already managed", server.name),
+            )
+            .with_client(client.as_code().to_string())
+            .with_server_name(server.name.clone()));
+        }
+
+        if server.command.trim().is_empty() {
+            return Err(BackendError::new(
+                ErrorCode::EmptyCommand,
+                format!("Cannot convert server '{}': command is empty", server.name),
+            )
+            .with_client(client.as_code().to_string())
+            .with_server_name(server.name.clone()));
+        }
+    }
+
+    let install_result = {
+        let server = manifest
+            .servers
+            .get(target_index)
+            .ok_or_else(|| not_found_in_status(client, &name, "manifest"))?;
+        let install_path = manifest_store::managed_server_install_path(&server.id)?;
+        managed_installer::reinstall_external_server(server, &install_path)?
+    };
+
+    let server = manifest
+        .servers
+        .get_mut(target_index)
+        .ok_or_else(|| not_found_in_status(client, &name, "manifest"))?;
+    server.install_path = Some(install_result.install_path.clone());
+    server.command = install_result.command;
+    server.args = install_result.args;
+    server.package = install_result.package;
+    server.version = install_result.version;
+    server.runtime = install_result.runtime;
+    server.managed = true;
+    reanalyze_server(server);
+    reconcile_sandbox_shim(server)?;
+
+    let result = ManagedConversionResult {
+        name: server.name.clone(),
+        client,
+        managed: server.managed,
+        install_path: install_result.install_path,
+        risk_level: risk_level_label(server.risk_score.level).to_string(),
+        analysis_confidence: analysis_confidence_label(server.capabilities.analysis_confidence)
+            .to_string(),
+        synced_clients: manifest_client_codes(&server.clients),
+    };
+
+    manifest_store::write_manifest(&manifest)?;
+    output_engine::sync_client_configs_from_manifest(&manifest)?;
+
+    Ok(result)
+}
+
+pub fn reset_manifest() -> BackendResult<String> {
+    let manifest = manifest_store::reset_manifest_from_runtime()?;
+
+    let external_count = manifest
+        .servers
+        .iter()
+        .filter(|server| !server.managed)
+        .count();
+    let managed_count = manifest.servers.len().saturating_sub(external_count);
+    let mut message = format!(
+        "Manifest reset complete. Imported {} servers (managed: {}, external: {}).",
+        manifest.servers.len(),
+        managed_count,
+        external_count
+    );
+
+    if let Err(error) = output_engine::sync_client_configs_from_manifest(&manifest) {
+        message.push_str(&format!(" Config sync warning: {}", error.message));
+    }
+
+    Ok(message)
+}
+
+pub fn set_server_sandbox_config(
+    client: Client,
+    name: String,
+    enabled: bool,
+    restrict_working_dir: Option<String>,
+    block_network: bool,
+) -> BackendResult<String> {
+    let mut manifest = manifest_store::load_manifest()?;
+    let server = manifest
+        .servers
+        .iter_mut()
+        .find(|entry| manifest_store::manifest_server_matches(entry, client, &name))
+        .ok_or_else(|| not_found_in_status(client, &name, "manifest"))?;
+
+    if !server.managed {
+        return Err(BackendError::new(
+            ErrorCode::Validation,
+            format!(
+                "Sandbox mode can only be enabled on managed servers. '{}' is external.",
+                server.name
+            ),
+        )
         .with_client(client.as_code().to_string())
-        .with_server_name(name.clone()),
-    );
-  }
+        .with_server_name(server.name.clone()));
+    }
 
-  let config_path = mcp_config_reader::find_existing_config_path(client)
-    .or_else(|| mcp_config_reader::default_config_path(client))
-    .ok_or_else(|| missing_config_error(client))?;
+    let normalized_restrict = normalize_optional_text(restrict_working_dir);
+    let coverage = sandbox_shim::classify_coverage(server);
+    if enabled && coverage.level == sandbox_shim::SandboxCoverageLevel::NotAvailable {
+        return Err(BackendError::new(
+            ErrorCode::Validation,
+            format!(
+                "Sandbox mode is not available for '{}': {}",
+                server.name, coverage.explanation
+            ),
+        )
+        .with_client(client.as_code().to_string())
+        .with_server_name(server.name.clone()));
+    }
 
-  let mut config = read_config_json_or_default(&config_path, client)?;
-  let servers = server_map_mut(&mut config, true, client, &config_path)?;
+    server.sandbox.enabled = enabled;
+    server.sandbox.restrict_working_dir = normalized_restrict;
+    server.sandbox.block_network = block_network;
+    reconcile_sandbox_shim(server)?;
+    let server_name = server.name.clone();
 
-  if servers.contains_key(&name) {
-    return Err(
-      BackendError::new(
-        ErrorCode::Validation,
-        format!("Server '{}' already exists in {}", name, config_path.display()),
-      )
-      .with_client(client.as_code().to_string())
-      .with_server_name(name)
-      .with_path(config_path.to_string_lossy().to_string()),
-    );
-  }
+    manifest_store::write_manifest(&manifest)?;
+    output_engine::sync_client_configs_from_manifest(&manifest)?;
 
-  let raw_server_value = json!({
-    "command": command.trim(),
-    "args": args,
-  });
-  servers.insert(name.clone(), raw_server_value);
-  write_config_json(&config_path, &config)?;
-
-  let mut state = read_manager_state()?;
-  let before = state.disabled_servers.len();
-  state
-    .disabled_servers
-    .retain(|entry| !(entry.client == client && entry.name == name));
-  if before != state.disabled_servers.len() {
-    write_manager_state(&state)?;
-  }
-
-  Ok(format!("Added server '{}' to {} config", name, client.as_label()))
+    Ok(format!(
+        "{} sandbox mode for '{}' on {}",
+        if enabled { "Enabled" } else { "Disabled" },
+        server_name,
+        client.as_label()
+    ))
 }
 
-fn resolve_enable_config_path(server: &Server) -> BackendResult<PathBuf> {
-  if !server.config_path.trim().is_empty() {
-    return Ok(PathBuf::from(&server.config_path));
-  }
+pub fn regenerate_server_sandbox_shim(client: Client, name: String) -> BackendResult<String> {
+    let manifest = manifest_store::load_manifest()?;
+    let server = manifest
+        .servers
+        .iter()
+        .find(|entry| manifest_store::manifest_server_matches(entry, client, &name))
+        .ok_or_else(|| not_found_in_status(client, &name, "manifest"))?;
 
-  mcp_config_reader::default_config_path(server.client).ok_or_else(|| {
-    BackendError::new(
-      ErrorCode::MissingConfigFile,
-      format!(
-        "Unable to resolve config path for {} while enabling '{}'",
-        server.client.as_label(),
-        server.name
-      ),
-    )
-    .with_client(server.client.as_code().to_string())
-    .with_server_name(server.name.clone())
-  })
+    if !server.managed {
+        return Err(BackendError::new(
+            ErrorCode::Validation,
+            format!(
+                "Cannot regenerate sandbox shim for unmanaged server '{}'",
+                server.name
+            ),
+        )
+        .with_client(client.as_code().to_string())
+        .with_server_name(server.name.clone()));
+    }
+
+    if !server.sandbox.enabled {
+        return Err(BackendError::new(
+            ErrorCode::Validation,
+            format!(
+                "Sandbox mode is disabled for '{}'; enable it before regenerating shim",
+                server.name
+            ),
+        )
+        .with_client(client.as_code().to_string())
+        .with_server_name(server.name.clone()));
+    }
+
+    let coverage = sandbox_shim::classify_coverage(server);
+    if coverage.level == sandbox_shim::SandboxCoverageLevel::NotAvailable {
+        return Err(BackendError::new(
+            ErrorCode::Validation,
+            format!(
+                "Sandbox shim is not available for '{}': {}",
+                server.name, coverage.explanation
+            ),
+        )
+        .with_client(client.as_code().to_string())
+        .with_server_name(server.name.clone()));
+    }
+
+    let shim_path = sandbox_shim::install_shim(server)?;
+    output_engine::sync_client_configs_from_manifest(&manifest)?;
+
+    Ok(format!(
+        "Regenerated sandbox shim for '{}' at {}",
+        server.name,
+        shim_path.to_string_lossy()
+    ))
 }
 
-fn read_config_json(path: &Path, client: Client) -> BackendResult<Value> {
-  let content = fs::read_to_string(path)
-    .map_err(|error| BackendError::io_error("read config", path, &error).with_client(client.as_code().to_string()))?;
+pub fn read_server_environment(
+    client: Client,
+    name: String,
+) -> BackendResult<ServerEnvironmentDetails> {
+    let manifest = manifest_store::load_manifest()?;
+    let server = manifest
+        .servers
+        .iter()
+        .find(|entry| manifest_store::manifest_server_matches(entry, client, &name))
+        .ok_or_else(|| not_found_in_status(client, &name, "manifest"))?;
 
-  serde_json::from_str(&content).map_err(|error| {
+    let configured_env_keys = sorted_unique_strings(server.env.keys().cloned());
+    let configured_secret_keys = sorted_unique_strings(server.capabilities.secrets.clone());
+    let allowed_env_keys = sorted_unique_strings(server.sandbox.allowed_env_keys.clone());
+    let runtime_env_keys = if server.sandbox.enabled {
+        configured_env_keys
+            .iter()
+            .filter(|key| allowed_env_keys.contains(*key))
+            .cloned()
+            .collect()
+    } else {
+        configured_env_keys.clone()
+    };
+    let policy_violations = policy_engine::evaluate_server(server);
+    let sandbox_coverage = sandbox_shim::classify_coverage(server);
+    let shim_path = if server.managed {
+        Some(
+            sandbox_shim::shim_path(&server.id)?
+                .to_string_lossy()
+                .to_string(),
+        )
+    } else {
+        None
+    };
+    let shim_exists = if server.managed {
+        sandbox_shim::installed_shim_path(&server.id)?.is_some()
+    } else {
+        false
+    };
+    let shim_missing_warning = if server.sandbox.enabled
+        && server.managed
+        && sandbox_coverage.level != sandbox_shim::SandboxCoverageLevel::NotAvailable
+    {
+        match sandbox_shim::diagnose_shim(&server.id) {
+            Ok(diagnostic) if diagnostic.status != sandbox_shim::ShimDiagnosticStatus::Ready => {
+                Some(diagnostic.summary)
+            }
+            Ok(_diagnostic) => None,
+            Err(error) => Some(format!("Sandbox shim validation failed: {}", error.message)),
+        }
+    } else {
+        None
+    };
+
+    Ok(ServerEnvironmentDetails {
+        name: server.name.clone(),
+        client,
+        managed: server.managed,
+        policy_violations,
+        sandbox_enabled: server.sandbox.enabled,
+        sandbox_restrict_working_dir: server.sandbox.restrict_working_dir.clone(),
+        sandbox_block_network: server.sandbox.block_network,
+        sandbox_coverage,
+        shim_path,
+        shim_exists,
+        shim_missing_warning,
+        configured_env_keys,
+        configured_secret_keys,
+        allowed_env_keys,
+        runtime_env_keys,
+    })
+}
+
+pub fn set_server_env_whitelist(
+    client: Client,
+    name: String,
+    key: String,
+    allowed: bool,
+) -> BackendResult<String> {
+    let normalized_key = key.trim().to_string();
+    if normalized_key.is_empty() {
+        return Err(
+            BackendError::new(ErrorCode::Validation, "Environment key must not be empty")
+                .with_client(client.as_code().to_string())
+                .with_server_name(name),
+        );
+    }
+
+    let mut manifest = manifest_store::load_manifest()?;
+    let server = manifest
+        .servers
+        .iter_mut()
+        .find(|entry| manifest_store::manifest_server_matches(entry, client, &name))
+        .ok_or_else(|| not_found_in_status(client, &name, "manifest"))?;
+
+    if !server.env.contains_key(&normalized_key) {
+        return Err(BackendError::new(
+            ErrorCode::Validation,
+            format!(
+                "Environment key '{}' is not configured on '{}'",
+                normalized_key, name
+            ),
+        )
+        .with_client(client.as_code().to_string())
+        .with_server_name(name));
+    }
+
+    if allowed {
+        server.sandbox.allowed_env_keys.push(normalized_key.clone());
+        server.sandbox.allowed_env_keys =
+            sorted_unique_strings(server.sandbox.allowed_env_keys.clone());
+    } else {
+        server
+            .sandbox
+            .allowed_env_keys
+            .retain(|value| value != &normalized_key);
+    }
+    reconcile_sandbox_shim(server)?;
+
+    manifest_store::write_manifest(&manifest)?;
+    output_engine::sync_client_configs_from_manifest(&manifest)?;
+
+    Ok(format!(
+        "{} environment key '{}' for '{}'",
+        if allowed { "Allowed" } else { "Blocked" },
+        normalized_key,
+        name
+    ))
+}
+
+fn upsert_server(
+    manifest: &mut Manifest,
+    client: Client,
+    name: String,
+    command: String,
+    args: Vec<String>,
+    approved_at: Option<String>,
+    approved_by: Option<String>,
+) -> BackendResult<()> {
+    if let Some(existing) = manifest
+        .servers
+        .iter_mut()
+        .find(|entry| manifest_store::manifest_server_matches(entry, client, &name))
+    {
+        if existing.status == ManifestServerStatus::Enabled {
+            return Err(BackendError::new(
+                ErrorCode::Validation,
+                format!("Server '{}' already exists for {}", name, client.as_label()),
+            )
+            .with_client(client.as_code().to_string())
+            .with_server_name(name));
+        }
+
+        existing.command = command.trim().to_string();
+        existing.args = args;
+        existing.env.clear();
+        existing.cwd = None;
+        existing.managed = true;
+        existing.status = ManifestServerStatus::Enabled;
+        existing.approved_at = approved_at;
+        existing.approved_by = approved_by;
+        reanalyze_server(existing);
+        reconcile_sandbox_shim(existing)?;
+    } else {
+        let mut server = manifest_store::new_managed_server(client, name, command, args);
+        server.approved_at = approved_at;
+        server.approved_by = approved_by;
+        reanalyze_server(&mut server);
+        reconcile_sandbox_shim(&server)?;
+        manifest.servers.push(server);
+    }
+
+    Ok(())
+}
+
+fn reanalyze_server(server: &mut ManifestServer) {
+    let package_hint = static_analyzer::detect_package_name(&server.command, &server.args)
+        .or_else(|| server.package.clone());
+    let analysis_input = static_analyzer::ServerAnalysisInput {
+        package: package_hint,
+        command: server.command.clone(),
+        args: server.args.clone(),
+        env: server.env.clone(),
+        cwd: server.cwd.clone(),
+        managed: server.managed,
+    };
+    let analysis = static_analyzer::analyze_capabilities(&analysis_input);
+    server.package = analysis.detected_package;
+    server.capabilities = analysis.capabilities;
+    server.risk_score = risk_scorer::score_capabilities(&server.capabilities);
+}
+
+fn reconcile_sandbox_shim(server: &ManifestServer) -> BackendResult<()> {
+    if !server.managed || !server.sandbox.enabled {
+        return sandbox_shim::remove_shim(&server.id);
+    }
+
+    let coverage = sandbox_shim::classify_coverage(server);
+    if coverage.level == sandbox_shim::SandboxCoverageLevel::NotAvailable {
+        return sandbox_shim::remove_shim(&server.id);
+    }
+
+    sandbox_shim::install_shim(server).map(|_| ())
+}
+
+fn validate_add_payload(client: Client, name: &str, command: &str) -> BackendResult<()> {
+    if name.trim().is_empty() {
+        return Err(
+            BackendError::new(ErrorCode::Validation, "Server name must not be empty")
+                .with_client(client.as_code().to_string()),
+        );
+    }
+
+    if command.trim().is_empty() {
+        return Err(
+            BackendError::new(ErrorCode::EmptyCommand, "Command must not be empty")
+                .with_client(client.as_code().to_string())
+                .with_server_name(name.to_string()),
+        );
+    }
+
+    Ok(())
+}
+
+fn validate_approval_payload(
+    client: Client,
+    name: &str,
+    command: &str,
+    args: &[String],
+    approved_at: Option<&str>,
+    approved_by: Option<&str>,
+    approval_token: Option<&str>,
+) -> BackendResult<()> {
+    if approved_at.is_none() {
+        return Err(BackendError::new(
+            ErrorCode::Validation,
+            "Approval is required before installing this server.",
+        )
+        .with_client(client.as_code().to_string())
+        .with_server_name(name.to_string()));
+    }
+
+    if approved_by.is_none() {
+        return Err(BackendError::new(
+            ErrorCode::Validation,
+            "Approver identity is required before installing this server.",
+        )
+        .with_client(client.as_code().to_string())
+        .with_server_name(name.to_string()));
+    }
+
+    let token = approval_token
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            BackendError::new(
+                ErrorCode::Validation,
+                "Approval token is missing. Re-run permission review before installing.",
+            )
+            .with_client(client.as_code().to_string())
+            .with_server_name(name.to_string())
+        })?;
+    consume_approval_token(token, client, name, command, args)?;
+
+    Ok(())
+}
+
+fn normalize_optional_text(value: Option<String>) -> Option<String> {
+    value.and_then(|entry| {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    })
+}
+
+fn sorted_unique_strings(values: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut entries = values
+        .into_iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    entries.sort();
+    entries.dedup();
+    entries
+}
+
+fn manifest_client_codes(clients: &[ManifestClient]) -> Vec<String> {
+    let raw = clients
+        .iter()
+        .filter_map(|client| match client {
+            ManifestClient::Claude => Some("claudeDesktop".to_string()),
+            ManifestClient::Cursor => Some("cursor".to_string()),
+            ManifestClient::Codex => Some("codex".to_string()),
+        })
+        .collect::<Vec<_>>();
+
+    sorted_unique_strings(raw)
+}
+
+fn risk_level_label(level: RiskLevel) -> &'static str {
+    match level {
+        RiskLevel::Low => "low",
+        RiskLevel::Medium => "medium",
+        RiskLevel::High => "high",
+    }
+}
+
+fn analysis_confidence_label(confidence: AnalysisConfidence) -> &'static str {
+    match confidence {
+        AnalysisConfidence::Low => "low",
+        AnalysisConfidence::Medium => "medium",
+        AnalysisConfidence::High => "high",
+    }
+}
+
+fn not_found_in_status(client: Client, name: &str, status: &str) -> BackendError {
     BackendError::new(
-      ErrorCode::MalformedJson,
-      format!("Failed to parse config {}: {}", path.display(), error),
+        ErrorCode::NotFound,
+        format!(
+            "Server '{}' was not found in {} state for {}",
+            name,
+            status,
+            client.as_label()
+        ),
     )
     .with_client(client.as_code().to_string())
-    .with_path(path.to_string_lossy().to_string())
-  })
+    .with_server_name(name.to_string())
 }
 
-fn read_config_json_or_default(path: &Path, client: Client) -> BackendResult<Value> {
-  if !path.exists() {
-    return Ok(Value::Object(Map::new()));
-  }
-
-  read_config_json(path, client)
+fn approval_store() -> &'static Mutex<HashMap<String, PendingApprovalEntry>> {
+    PENDING_APPROVALS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn write_config_json(path: &Path, value: &Value) -> BackendResult<()> {
-  if let Some(parent) = path.parent() {
-    fs::create_dir_all(parent)
-      .map_err(|error| BackendError::io_error("create config directory", parent, &error))?;
-  }
-
-  let serialized = serde_json::to_string_pretty(value).map_err(|error| {
-    BackendError::new(
-      ErrorCode::State,
-      format!("Failed to serialize config JSON: {}", error),
-    )
-    .with_path(path.to_string_lossy().to_string())
-  })?;
-
-  fs::write(path, format!("{serialized}\n"))
-    .map_err(|error| BackendError::io_error("write config", path, &error))
+fn unix_timestamp_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
-fn server_map_mut<'a>(
-  root: &'a mut Value,
-  create_if_missing: bool,
-  client: Client,
-  path: &Path,
-) -> BackendResult<&'a mut Map<String, Value>> {
-  let object = root.as_object_mut().ok_or_else(|| {
-    BackendError::new(ErrorCode::MalformedJson, "Config root must be a JSON object")
-      .with_client(client.as_code().to_string())
-      .with_path(path.to_string_lossy().to_string())
-  })?;
+fn normalized_args(args: &[String]) -> Vec<String> {
+    args.iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect()
+}
 
-  for key in ["mcpServers", "mcp_servers", "servers"] {
-    if object.contains_key(key) {
-      return object
-        .get_mut(key)
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| {
-          BackendError::new(
-            ErrorCode::MalformedJson,
-            format!("Config field '{key}' must be an object"),
-          )
-          .with_client(client.as_code().to_string())
-          .with_path(path.to_string_lossy().to_string())
-        });
-    }
-  }
+fn purge_expired_approvals(store: &mut HashMap<String, PendingApprovalEntry>, now_unix: u64) {
+    store.retain(|_, entry| entry.expires_at_unix > now_unix);
+}
 
-  if !create_if_missing {
-    return Err(
-      BackendError::new(
-        ErrorCode::MalformedJson,
-        "Config does not contain an MCP server map",
-      )
-      .with_client(client.as_code().to_string())
-      .with_path(path.to_string_lossy().to_string()),
+fn issue_approval_token(
+    client: Client,
+    name: &str,
+    command: &str,
+    args: &[String],
+) -> BackendResult<(String, u64)> {
+    let now_unix = unix_timestamp_now();
+    let expires_at_unix = now_unix + APPROVAL_TOKEN_TTL_SECONDS;
+    let normalized_name = name.trim().to_string();
+    let normalized_command = command.trim().to_string();
+    let normalized_args = normalized_args(args);
+
+    let mut hasher = DefaultHasher::new();
+    client.as_code().hash(&mut hasher);
+    normalized_name.hash(&mut hasher);
+    normalized_command.hash(&mut hasher);
+    normalized_args.hash(&mut hasher);
+    now_unix.hash(&mut hasher);
+    std::process::id().hash(&mut hasher);
+    let digest = hasher.finish();
+    let token = format!("apr-{:x}-{:x}", now_unix, digest);
+
+    let mut store = approval_store().lock().map_err(|_| {
+        BackendError::new(
+            ErrorCode::State,
+            "Approval state is unavailable (lock poisoned)",
+        )
+    })?;
+    purge_expired_approvals(&mut store, now_unix);
+    store.insert(
+        token.clone(),
+        PendingApprovalEntry {
+            client,
+            name: normalized_name,
+            command: normalized_command,
+            args: normalized_args,
+            expires_at_unix,
+        },
     );
-  }
 
-  object.insert("mcpServers".to_string(), Value::Object(Map::new()));
-  object
-    .get_mut("mcpServers")
-    .and_then(Value::as_object_mut)
-    .ok_or_else(|| {
-      BackendError::new(ErrorCode::State, "Failed to create mcpServers map")
+    Ok((token, expires_at_unix))
+}
+
+fn consume_approval_token(
+    token: &str,
+    client: Client,
+    name: &str,
+    command: &str,
+    args: &[String],
+) -> BackendResult<()> {
+    let now_unix = unix_timestamp_now();
+    let mut store = approval_store().lock().map_err(|_| {
+        BackendError::new(
+            ErrorCode::State,
+            "Approval state is unavailable (lock poisoned)",
+        )
+    })?;
+    purge_expired_approvals(&mut store, now_unix);
+
+    let Some(entry) = store.get(token).cloned() else {
+        return Err(BackendError::new(
+            ErrorCode::Validation,
+            "Approval token is invalid or expired. Re-run permission review before installing.",
+        )
         .with_client(client.as_code().to_string())
-        .with_path(path.to_string_lossy().to_string())
-    })
-}
+        .with_server_name(name.to_string()));
+    };
 
-fn server_map_mut_optional<'a>(
-  root: &'a mut Value,
-  client: Client,
-  path: &Path,
-) -> BackendResult<Option<&'a mut Map<String, Value>>> {
-  let object = root.as_object_mut().ok_or_else(|| {
-    BackendError::new(ErrorCode::MalformedJson, "Config root must be a JSON object")
-      .with_client(client.as_code().to_string())
-      .with_path(path.to_string_lossy().to_string())
-  })?;
-
-  for key in ["mcpServers", "mcp_servers", "servers"] {
-    if object.contains_key(key) {
-      let map = object
-        .get_mut(key)
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| {
-          BackendError::new(
-            ErrorCode::MalformedJson,
-            format!("Config field '{key}' must be an object"),
-          )
-          .with_client(client.as_code().to_string())
-          .with_path(path.to_string_lossy().to_string())
-        })?;
-      return Ok(Some(map));
+    let requested_name = name.trim().to_string();
+    let requested_command = command.trim().to_string();
+    let requested_args = normalized_args(args);
+    if entry.client != client
+        || entry.name != requested_name
+        || entry.command != requested_command
+        || entry.args != requested_args
+    {
+        return Err(BackendError::new(
+            ErrorCode::Validation,
+            "Approval token does not match the requested install payload. Re-run permission review.",
+        )
+        .with_client(client.as_code().to_string())
+        .with_server_name(name.to_string()));
     }
-  }
 
-  Ok(None)
+    if entry.expires_at_unix <= now_unix {
+        store.remove(token);
+        return Err(BackendError::new(
+            ErrorCode::Validation,
+            "Approval token has expired. Re-run permission review before installing.",
+        )
+        .with_client(client.as_code().to_string())
+        .with_server_name(name.to_string()));
+    }
+
+    store.remove(token);
+    Ok(())
 }
 
-fn read_manager_state() -> BackendResult<ManagerState> {
-  let path = manager_state_path()?;
-  if !path.exists() {
-    return Ok(ManagerState::default());
-  }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-  let content = fs::read_to_string(&path)
-    .map_err(|error| BackendError::io_error("read manager state", &path, &error))?;
+    #[test]
+    fn approval_token_is_single_use() {
+        let (token, _expires) = issue_approval_token(
+            Client::ClaudeDesktop,
+            "example",
+            "node",
+            &["server.js".to_string()],
+        )
+        .expect("token issue should succeed");
 
-  if content.trim().is_empty() {
-    return Ok(ManagerState::default());
-  }
+        consume_approval_token(
+            &token,
+            Client::ClaudeDesktop,
+            "example",
+            "node",
+            &["server.js".to_string()],
+        )
+        .expect("first consume should succeed");
 
-  serde_json::from_str(&content).map_err(|error| {
-    BackendError::new(
-      ErrorCode::MalformedJson,
-      format!("Failed to parse manager state {}: {}", path.display(), error),
-    )
-    .with_path(path.to_string_lossy().to_string())
-  })
-}
+        let second = consume_approval_token(
+            &token,
+            Client::ClaudeDesktop,
+            "example",
+            "node",
+            &["server.js".to_string()],
+        );
+        assert!(second.is_err(), "second consume should fail");
+    }
 
-fn write_manager_state(state: &ManagerState) -> BackendResult<()> {
-  let path = manager_state_path()?;
-  if let Some(parent) = path.parent() {
-    fs::create_dir_all(parent)
-      .map_err(|error| BackendError::io_error("create manager state directory", parent, &error))?;
-  }
+    #[test]
+    fn approval_token_rejects_payload_mismatch() {
+        let (token, _expires) = issue_approval_token(
+            Client::ClaudeDesktop,
+            "example",
+            "node",
+            &["server.js".to_string()],
+        )
+        .expect("token issue should succeed");
 
-  let serialized = serde_json::to_string_pretty(state).map_err(|error| {
-    BackendError::new(
-      ErrorCode::State,
-      format!("Failed to serialize manager state: {}", error),
-    )
-    .with_path(path.to_string_lossy().to_string())
-  })?;
-
-  fs::write(&path, format!("{serialized}\n"))
-    .map_err(|error| BackendError::io_error("write manager state", &path, &error))
-}
-
-fn manager_state_path() -> BackendResult<PathBuf> {
-  home_dir()
-    .map(|home| home.join(".mcp-manager").join("state.json"))
-    .ok_or_else(|| {
-      BackendError::new(
-        ErrorCode::State,
-        "Unable to determine home directory for manager state",
-      )
-    })
-}
-
-fn home_dir() -> Option<PathBuf> {
-  env::var_os("HOME")
-    .map(PathBuf::from)
-    .or_else(|| env::var_os("USERPROFILE").map(PathBuf::from))
-}
-
-fn missing_config_error(client: Client) -> BackendError {
-  let mut error = BackendError::new(
-    ErrorCode::MissingConfigFile,
-    format!("No config file found for {}", client.as_label()),
-  )
-  .with_client(client.as_code().to_string());
-
-  if let Some(default_path) = mcp_config_reader::default_config_path(client) {
-    error = error.with_path(default_path.to_string_lossy().to_string());
-  }
-
-  error
+        let result = consume_approval_token(
+            &token,
+            Client::ClaudeDesktop,
+            "example",
+            "python",
+            &["server.py".to_string()],
+        );
+        assert!(result.is_err(), "mismatched payload should fail");
+    }
 }
