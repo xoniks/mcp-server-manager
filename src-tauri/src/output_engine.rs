@@ -4,6 +4,7 @@ use crate::{
     mcp_config_reader::{self, Client},
     sandbox_shim,
 };
+use log::warn;
 use serde_json::{Map, Value};
 use std::{
     fs,
@@ -78,6 +79,12 @@ fn rendered_servers_for_client(
         if server.managed && server.sandbox.enabled {
             let shim_path = sandbox_shim::shim_path(&server.id)?;
             if !shim_path.exists() {
+                warn!(
+                    "Skipping sync for sandboxed server '{}' on {} because shim is missing: {}",
+                    server.name,
+                    client.as_label(),
+                    shim_path.display()
+                );
                 continue;
             }
             command = shim_path.to_string_lossy().to_string();

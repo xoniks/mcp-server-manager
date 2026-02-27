@@ -80,11 +80,11 @@ npm run tauri build
 
 ## Known Limitations
 
-- Bootstrap-imported external servers are not automatically analyzed/risk-scored until rescan or conversion.
+- Bootstrap-imported external servers are analyzed automatically, but confidence remains lower for unknown or external command styles.
 - External-to-managed conversion reinstall currently supports Node package-based MCP servers (`@modelcontextprotocol/server-*`) only.
 - Codex remote URL server entries are discovered but intentionally skipped by manager import/sync flows (stdio-only management today).
 - Approval tokens validate preview-to-install integrity but do not provide identity-backed authorization.
-- Sandbox enforcement is soft and can be bypassed; missing shim currently falls back to original command.
+- Sandbox enforcement is soft and can be bypassed; if a sandbox shim is missing or invalid, diagnostics fail and sandboxed sync skips that server until shim integrity is restored.
 - Policy violations are computed at read time and are not persisted in manifest.
 
 ## License

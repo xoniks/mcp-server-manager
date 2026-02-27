@@ -229,10 +229,59 @@ function formatFailureTypeLabel(failureType?: string): string {
 }
 
 function parseArgsInput(input: string): string[] {
-  return input
-    .split(/[,\s]+/)
-    .map((value) => value.trim())
-    .filter(Boolean)
+  const args: string[] = []
+  let current = ''
+  let quote: '"' | "'" | null = null
+  let escaped = false
+
+  const flush = () => {
+    const value = current.trim()
+    if (value.length > 0) {
+      args.push(value)
+    }
+    current = ''
+  }
+
+  for (const character of input) {
+    if (escaped) {
+      current += character
+      escaped = false
+      continue
+    }
+
+    if (character === '\\') {
+      escaped = true
+      continue
+    }
+
+    if (quote !== null) {
+      if (character === quote) {
+        quote = null
+      } else {
+        current += character
+      }
+      continue
+    }
+
+    if (character === '"' || character === "'") {
+      quote = character
+      continue
+    }
+
+    if (character === ',' || /\s/.test(character)) {
+      flush()
+      continue
+    }
+
+    current += character
+  }
+
+  if (escaped) {
+    current += '\\'
+  }
+
+  flush()
+  return args
 }
 
 function formatRiskLevel(level: string): string {
@@ -1219,7 +1268,7 @@ function App() {
     <main className="inventory-page">
       <header className="inventory-header">
         <h1>MCP Server Manager</h1>
-        <p>Unified dashboard for inventory, lifecycle, and health checks across Claude Desktop and Cursor.</p>
+        <p>Unified dashboard for inventory, lifecycle, and health checks across Claude Desktop, Cursor, and Codex.</p>
         <button
           type="button"
           className="run-health-button"
@@ -1355,7 +1404,7 @@ function App() {
             </button>
           </form>
 
-          <p className="add-server-hint">Args are split by spaces or commas.</p>
+          <p className="add-server-hint">Args support spaces, commas, and quoted values.</p>
 
           {formError && <p className="inline-error">{formError.message}</p>}
           {inventoryFormErrors.length > 0 && (
