@@ -94,12 +94,23 @@ fn detect_node_package_spec(server: &ManifestServer) -> Option<NodePackageSpec> 
 }
 
 fn parse_node_package_spec_token(token: &str) -> Option<NodePackageSpec> {
-    let trimmed = token
-        .trim()
-        .trim_matches('"')
-        .trim_matches('\'')
-        .trim_end_matches(',')
-        .trim_end_matches(';');
+    let mut trimmed = token.trim();
+    loop {
+        let normalized = trimmed
+            .trim_start_matches(|character| matches!(character, '"' | '\'' | '(' | '[' | '{'))
+            .trim_end_matches(|character| {
+                matches!(character, '"' | '\'' | ',' | ';' | ')' | ']' | '}')
+            });
+        if normalized == trimmed {
+            break;
+        }
+        trimmed = normalized;
+    }
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
     if !trimmed.starts_with("@modelcontextprotocol/server-") {
         return None;
     }
@@ -458,6 +469,15 @@ mod tests {
         assert_eq!(parsed.package, "@modelcontextprotocol/server-fetch");
         assert_eq!(parsed.version.as_deref(), Some("latest"));
         assert_eq!(parsed.raw_spec, "@modelcontextprotocol/server-fetch@latest");
+    }
+
+    #[test]
+    fn package_spec_parses_nested_wrappers() {
+        let parsed = parse_node_package_spec_token("(\"@modelcontextprotocol/server-memory@0.6.1\");")
+            .expect("package should parse");
+        assert_eq!(parsed.package, "@modelcontextprotocol/server-memory");
+        assert_eq!(parsed.version.as_deref(), Some("0.6.1"));
+        assert_eq!(parsed.raw_spec, "@modelcontextprotocol/server-memory@0.6.1");
     }
 
     #[test]
