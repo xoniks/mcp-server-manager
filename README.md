@@ -2,19 +2,30 @@
 
 Current version: `0.1.0`
 
-MCP Server Manager is a local desktop control plane for MCP servers used by AI clients. It replaces manual client config edits with a manifest-driven workflow for inventory, health diagnostics, lifecycle operations, and security analysis.
+MCP Server Manager is a local desktop dashboard for managing MCP servers across multiple AI clients. It helps you discover servers, run health checks, review risk, and control lifecycle actions from one place.
 
-## Screenshot / Demo
+## App Screenshot
 
-![MCP Server Manager icon](./src-tauri/icons/icon.png)
+![MCP Server Manager dashboard](./screenshot.JPG)
 
-## Feature Overview
+## What You Can Do
 
-- Manifest-first server inventory and lifecycle actions (add, enable, disable, remove, convert).
-- Health diagnostics for runtime, command resolution, and MCP handshake behavior.
-- Security and trust insights: static capability analysis, risk scoring, and policy warnings.
-- Sandbox shim controls for env filtering, optional working directory restriction, and proxy-based network blocking.
-- Cross-client config sync from a canonical internal manifest.
+- See all discovered servers across Claude Desktop, Cursor, and Codex in one table.
+- Run **Run Health Check** to collect runtime diagnostics and failure explanations.
+- Add a new server with **Name**, **Client**, **Command**, and **Args**.
+- Review capabilities and risk in a confirmation modal before install (**Review & Install** -> **Approve & Install**).
+- Use row actions for each server: **Details**, **Enable/Disable**, **Rescan**, and **Remove**.
+- Filter by security posture using summary cards: **Total Servers**, **High Risk**, **Network Enabled**, **Full Filesystem**, and **Policy Violations**.
+- Open **Server Details** tabs to inspect **Overview**, **Environment**, **Health**, and **Policies**.
+- Convert discovered external servers to managed control when supported.
+
+## Typical Workflow
+
+1. Open the app and click **Run Health Check**.
+2. Click a summary card to focus on risky or non-compliant servers.
+3. Open **Details** on a server to inspect health and policy findings.
+4. Add or update servers using the form and approval flow.
+5. Use **Disable**, **Rescan**, or **Remove** for lifecycle operations.
 
 ## Supported Platforms
 
@@ -28,7 +39,7 @@ MCP Server Manager is a local desktop control plane for MCP servers used by AI c
 - Cursor
 - OpenAI Codex (stdio servers)
 
-## Installation
+## Local Setup
 
 ### Prerequisites
 
@@ -41,21 +52,19 @@ MCP Server Manager is a local desktop control plane for MCP servers used by AI c
     - `sudo apt-get install -y pkg-config libglib2.0-dev libgtk-3-dev libwebkit2gtk-4.1-dev`
     - Release bundling also uses `libayatana-appindicator3-dev librsvg2-dev patchelf`.
 
-### Install Dependencies
+### Install
 
 ```bash
 npm ci
 ```
 
-## Getting Started
-
-Run the desktop app in development mode:
+### Start the App (Dev)
 
 ```bash
 npm run tauri dev
 ```
 
-## Build From Source
+## Build and Release Artifacts
 
 Build frontend assets:
 
@@ -69,22 +78,20 @@ Build native desktop bundles:
 npm run tauri build
 ```
 
-## Architecture
+## Technical Notes
 
 - Canonical state is stored in `~/.mcp-manager/manifest.json`.
 - Client config files are generated outputs derived from manifest state.
-- Bootstrap/reset import paths are supported for reconciliation.
-- Stack:
-  - Backend: Rust + Tauri
-  - Frontend: React + Vite
+- Bootstrap/reset import flows are supported for reconciliation.
+- Stack: Rust + Tauri backend, React + Vite frontend.
 
 ## Known Limitations
 
-- Bootstrap-imported external servers are analyzed automatically, but confidence remains lower for unknown or external command styles.
+- Bootstrap-imported external servers are analyzed automatically, but confidence is lower for unknown/external command styles.
 - External-to-managed conversion reinstall currently supports Node package-based MCP servers (`@modelcontextprotocol/server-*`) only.
 - Codex remote URL server entries are discovered but intentionally skipped by manager import/sync flows (stdio-only management today).
 - Approval tokens validate preview-to-install integrity but do not provide identity-backed authorization.
-- Sandbox enforcement is soft and can be bypassed; if a sandbox shim is missing or invalid, diagnostics fail and sandboxed sync skips that server until shim integrity is restored.
+- Sandbox enforcement is soft and can be bypassed; if a sandbox shim is missing/invalid, diagnostics fail and sandboxed sync skips that server until shim integrity is restored.
 - Policy violations are computed at read time and are not persisted in manifest.
 
 ## License
