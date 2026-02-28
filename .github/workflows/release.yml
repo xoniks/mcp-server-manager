@@ -94,5 +94,5 @@ jobs:
           releaseName: "MCP Server Manager ${{ github.ref_name }}"
           releaseBody: "Automated release for ${{ github.ref_name }}"
           releaseDraft: false
-          prerelease: false
+          prerelease: ${{ contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}
           includeUpdaterJson: false

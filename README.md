@@ -78,6 +78,21 @@ Build native desktop bundles:
 npm run tauri build
 ```
 
+## Beta Release Flow (GitHub)
+
+- Beta prerelease tag example: `v0.1.1-beta.1`
+- Stable release tag example: `v0.1.1`
+- Pushing a beta/rc tag creates a GitHub prerelease automatically.
+- Pushing a stable tag creates a normal GitHub release automatically.
+
+## Next Integrations (Post-Beta)
+
+- Add frontend unit/integration tests (Vitest + React Testing Library).
+- Add desktop E2E smoke tests for install/enable/disable/remove flows.
+- Enable release signing and updater metadata once key management is finalized.
+- Publish SBOM and artifact provenance for release bundles.
+- Add optional telemetry/crash reporting with explicit user opt-in.
+
 ## Technical Notes
 
 - Canonical state is stored in `~/.mcp-manager/manifest.json`.
